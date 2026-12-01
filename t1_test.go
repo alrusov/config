@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -54,7 +55,23 @@ func (options *testJwtOptions) Check(cfg any) (err error) {
 	return
 }
 
+// isolateAuthMethods -- AddAuthMethod регистрирует метод в глобальной карте навсегда, повторная регистрация -- ошибка.
+// Тест работает на снимке карты, после -- прежняя карта, чтобы проходить при -count>1 и в любом порядке (-shuffle)
+func isolateAuthMethods(t *testing.T) {
+	prev := knownAuthMethods
+	knownAuthMethods = maps.Clone(prev)
+
+	t.Cleanup(func() {
+		knownAuthMethods = prev
+	})
+}
+
 func TestPopulate(t *testing.T) {
+	// своё окружение: пустой кэш env (иначе LoadFile возьмёт окружение, загруженное предыдущим тестом, без ENV1/ENV2),
+	// после теста -- прежний fEnv и пустой кэш
+	isolateEnv(t)
+	isolateAuthMethods(t)
+
 	fEnv = func() []string {
 		return []string{
 			"ENV1=VAL1",
@@ -180,6 +197,8 @@ func TestPopulate(t *testing.T) {
 //----------------------------------------------------------------------------------------------------------------------------//
 
 func TestAddMethod(t *testing.T) {
+	isolateAuthMethods(t)
+
 	err := AddAuthMethod("test", &testOptions{})
 	if err != nil {
 		t.Error(err)
