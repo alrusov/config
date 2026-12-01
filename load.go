@@ -2,7 +2,9 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -105,10 +107,14 @@ func readFile(name string, base string, mandatory bool) ([]byte, string, error) 
 	}
 
 	f := fs.File(nil)
+	source := "disk"
 
 	if embedFS != nil {
 		if en := embedName(name, diskName); en != "" {
 			f, _ = embedFS.Open(en)
+			if f != nil {
+				source = "embedded " + en
+			}
 		}
 	}
 
@@ -136,6 +142,11 @@ func readFile(name string, base string, mandatory bool) ([]byte, string, error) 
 	}
 
 	name = diskName
+
+	// откуда взят файл и чем он был -- для разбора, какой toml на самом деле у службы (встроенный или правленый на стенде);
+	// хеш по исходному содержимому, сверяется с началом вывода sha256sum
+	sum := sha256.Sum256(data)
+	log.Message(log.INFO, "Config file %s: %s, sha256 %s", diskName, source, hex.EncodeToString(sum[:])[:16])
 
 	data = bytes.TrimSpace(reComment.ReplaceAll(data, []byte{}))
 	data = bytes.TrimSpace(reMultiLine.ReplaceAll(data, []byte{' '}))

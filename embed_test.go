@@ -1,12 +1,17 @@
 package config
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
+	"github.com/alrusov/log"
 	"github.com/alrusov/misc"
 )
 
@@ -289,6 +294,70 @@ func TestIncludeDirectoryIsError(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------------//
+
+// fileHash -- первые 16 символов sha256 файла на диске, как в журнале
+func fileHash(t *testing.T, fn string) string {
+	data, err := os.ReadFile(fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// В журнал (INFO) пишется, откуда взят каждый файл -- встроенный или с диска -- и хеш его исходного содержимого
+func TestConfigFileSourceLogged(t *testing.T) {
+	isolateEnv(t)
+
+	root, fn := caretRoot(t, "{#include ^/testdata/embed/value.toml}")
+	inc := filepath.Join(root, "testdata", "embed", "value.toml")
+
+	embedHash := fileHash(t, filepath.Join("testdata", "embed", "value.toml")) // из него собрана встроенная ФС
+	diskHash := fileHash(t, inc)
+	mainHash := fileHash(t, fn)
+
+	if embedHash == diskHash {
+		t.Fatalf("embedded and disk twins have the same content, the test does not distinguish them")
+	}
+
+	for _, withEmbed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("embed=%v", withEmbed), func(t *testing.T) {
+			if withEmbed {
+				useEmbed(t, &testEmbedFS)
+			} else {
+				useEmbed(t, nil)
+			}
+
+			buf := new(bytes.Buffer)
+			log.SetConsoleWriter(buf)
+			defer log.SetConsoleWriter(os.Stderr)
+
+			loadEmbedCfg(t, fn)
+
+			out := buf.String()
+
+			expected := []string{
+				fmt.Sprintf("Config file %s: disk, sha256 %s", fn, mainHash),
+				fmt.Sprintf("Config file %s: disk, sha256 %s", inc, diskHash),
+			}
+
+			if withEmbed {
+				expected[1] = fmt.Sprintf("Config file %s: embedded testdata/embed/value.toml, sha256 %s", inc, embedHash)
+			}
+
+			// строка журнала: "[pid] IN <дата> <время> <сообщение>"
+			for _, s := range expected {
+				re := regexp.MustCompile(`(?m)^\S+ IN \S+ \S+ ` + regexp.QuoteMeta(s) + `$`)
+				if !re.MatchString(out) {
+					t.Errorf("log has no INFO line %q\nlog:\n%s", s, out)
+				}
+			}
+		})
 	}
 }
 
