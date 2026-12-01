@@ -2,6 +2,7 @@ package config
 
 import (
 	"embed"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,6 +164,131 @@ func TestEmbedMainFileAndNestedInclude(t *testing.T) {
 
 	if cfg.Value != "nested-embed" {
 		t.Errorf(`value: got %q, expected "nested-embed"`, cfg.Value)
+	}
+}
+
+//----------------------------------------------------------------------------------------------------------------------------//
+
+// useEmbedRoot -- корень встроенной ФС соответствует dir (в службе -- рабочий каталог приложения, куда смонтирован launcher)
+func useEmbedRoot(t *testing.T, dir string) {
+	prev := embedRoot
+	embedRoot = func() string { return dir }
+
+	t.Cleanup(func() {
+		embedRoot = prev
+	})
+}
+
+// caretRoot -- временный корень с «двойниками» встроенных файлов на диске (другое содержимое) и главным файлом,
+// который подключает include по пути с "^"
+func caretRoot(t *testing.T, include string) (root string, mainFile string) {
+	root = t.TempDir()
+	useEmbedRoot(t, root)
+
+	writeFile(t, root, "testdata/embed/value.toml", `value = "disk"`+"\n")
+	writeFile(t, root, "testdata/embed/disk-only.toml", `value = "disk-only"`+"\n")
+	writeFile(t, root, "testdata/embed/caret.toml", `name = "caret-disk"`+"\n{#include ^/nested.toml}\n")
+	writeFile(t, root, "testdata/embed/nested.toml", `value = "nested-disk"`+"\n")
+
+	mainFile = writeFile(t, root, "main.toml", `name = "main-disk"`+"\n"+include+"\n")
+	return
+}
+
+func loadEmbedCfg(t *testing.T, fn string) testEmbedCfg {
+	t.Helper()
+
+	var cfg testEmbedCfg
+	if err := LoadFile(fn, &cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	return cfg
+}
+
+//----------------------------------------------------------------------------------------------------------------------------//
+
+// "^/..." (как в службах: {#include ^/launcher/toml/x.toml}) ищется во встроенной ФС относительно корня, встроенное важнее диска;
+// без Embed -- с диска
+func TestEmbedCaretHasPriorityOverDisk(t *testing.T) {
+	isolateEnv(t)
+
+	_, fn := caretRoot(t, "{#include ^/testdata/embed/value.toml}")
+
+	useEmbed(t, nil)
+	if cfg := loadEmbedCfg(t, fn); cfg.Value != "disk" {
+		t.Errorf(`without Embed: value %q, expected "disk"`, cfg.Value)
+	}
+
+	useEmbed(t, &testEmbedFS)
+	if cfg := loadEmbedCfg(t, fn); cfg.Name != "main-disk" || cfg.Value != "embed" {
+		t.Errorf(`with Embed: got %+v, expected name "main-disk" and value "embed"`, cfg)
+	}
+}
+
+// "^/...", которого нет во встроенной ФС, -- с диска
+func TestEmbedCaretMissingFallsBackToDisk(t *testing.T) {
+	isolateEnv(t)
+	useEmbed(t, &testEmbedFS)
+
+	_, fn := caretRoot(t, "{#include ^/testdata/embed/disk-only.toml}")
+
+	if cfg := loadEmbedCfg(t, fn); cfg.Value != "disk-only" {
+		t.Errorf(`value %q, expected "disk-only"`, cfg.Value)
+	}
+}
+
+// Главный файл по абсолютному пути под корнем и вложенный "^" include в нём -- оба из встроенной ФС; без Embed -- оба с диска
+func TestEmbedCaretNestedInclude(t *testing.T) {
+	isolateEnv(t)
+
+	root, _ := caretRoot(t, "")
+	fn := filepath.Join(root, "testdata", "embed", "caret.toml")
+
+	useEmbed(t, nil)
+	if cfg := loadEmbedCfg(t, fn); cfg.Name != "caret-disk" || cfg.Value != "nested-disk" {
+		t.Errorf(`without Embed: got %+v, expected name "caret-disk" and value "nested-disk"`, cfg)
+	}
+
+	useEmbed(t, &testEmbedFS)
+	if cfg := loadEmbedCfg(t, fn); cfg.Name != "caret-embed" || cfg.Value != "nested-embed" {
+		t.Errorf(`with Embed: got %+v, expected name "caret-embed" and value "nested-embed"`, cfg)
+	}
+}
+
+// Путь вне корня во встроенной ФС не ищется, даже если хвост совпадает со встроенным файлом
+func TestEmbedOutsideRootReadsDisk(t *testing.T) {
+	isolateEnv(t)
+	useEmbed(t, &testEmbedFS)
+
+	root, fn := caretRoot(t, "{#include ^/testdata/embed/value.toml}")
+	useEmbedRoot(t, filepath.Join(root, "other-root"))
+
+	if cfg := loadEmbedCfg(t, fn); cfg.Value != "disk" {
+		t.Errorf(`value %q, expected "disk"`, cfg.Value)
+	}
+}
+
+// Каталог вместо файла -- ошибка, и для необязательного include тоже (раньше тихо подставлялась пустота)
+func TestIncludeDirectoryIsError(t *testing.T) {
+	for _, withEmbed := range []bool{false, true} {
+		for _, inc := range []string{"{#include ^/testdata/embed}", "{##include ^/testdata/embed}"} {
+			t.Run(fmt.Sprintf("embed=%v %s", withEmbed, inc), func(t *testing.T) {
+				isolateEnv(t)
+
+				_, fn := caretRoot(t, inc)
+
+				if withEmbed {
+					useEmbed(t, &testEmbedFS)
+				} else {
+					useEmbed(t, nil)
+				}
+
+				var cfg testEmbedCfg
+				if err := LoadFile(fn, &cfg); err == nil {
+					t.Errorf("no error for a directory include, got %+v", cfg)
+				}
+			})
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -55,39 +56,74 @@ var (
 
 //----------------------------------------------------------------------------------------------------------------------------//
 
-var embedFS *embed.FS
+var (
+	embedFS *embed.FS
 
+	// Каталог на диске, которому соответствует корень встроенной ФС (переменная -- для тестов)
+	embedRoot = misc.AppWorkDir
+)
+
+// Embed -- включённые в бинарник файлы. Встроенный файл важнее одноимённого на диске, нет во встроенных -- читается с диска.
+// Корень встроенной ФС соответствует рабочему каталогу приложения: "^/launcher/toml/x.toml" из "<workdir>/app.toml"
+// ищется как "launcher/toml/x.toml"
 func Embed(fs *embed.FS) {
 	embedFS = fs
 }
 
+// embedName -- имя файла во встроенной ФС или "", если искать там не нужно.
+// Имя без префикса -- как есть (так было с появления Embed); с префиксом (^, @, $) или абсолютное -- путь на диске
+// относительно embedRoot. Путь вне embedRoot во встроенной ФС не ищется
+func embedName(name string, diskName string) string {
+	if name == "" {
+		return ""
+	}
+
+	if !strings.ContainsAny(name[0:1], "^@$") && !filepath.IsAbs(name) {
+		return path.Clean(filepath.ToSlash(name))
+	}
+
+	rel, err := filepath.Rel(embedRoot(), diskName)
+	if err != nil {
+		return ""
+	}
+
+	rel = filepath.ToSlash(rel)
+	if !fs.ValidPath(rel) {
+		return ""
+	}
+
+	return rel
+}
+
 //----------------------------------------------------------------------------------------------------------------------------//
 
+// readFile -- возвращает содержимое и путь на диске (и для встроенного файла -- от него считаются вложенные "^" include)
 func readFile(name string, base string, mandatory bool) ([]byte, string, error) {
-	var err error
+	diskName, err := misc.AbsPathEx(name, base)
+	if err != nil {
+		return nil, "", err
+	}
+
 	f := fs.File(nil)
 
 	if embedFS != nil {
-		f, _ = embedFS.Open(name)
+		if en := embedName(name, diskName); en != "" {
+			f, _ = embedFS.Open(en)
+		}
 	}
 
 	if f == nil {
 		// embedFS is nil or the embedded file was not found - let's try reading from the file system
 
-		name, err = misc.AbsPathEx(name, base)
-		if err != nil {
-			return nil, "", err
-		}
-
-		f, err = os.Open(name)
+		f, err = os.Open(diskName)
 
 		if err != nil {
 			if mandatory {
-				return nil, name, err
+				return nil, diskName, err
 			}
 
-			log.Message(log.NOTICE, "Included file %s not found", name)
-			return nil, name, nil
+			log.Message(log.NOTICE, "Included file %s not found", diskName)
+			return nil, diskName, nil
 		}
 	}
 
@@ -95,8 +131,11 @@ func readFile(name string, base string, mandatory bool) ([]byte, string, error) 
 
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return nil, name, nil
+		// в том числе каталог вместо файла -- ошибка и для необязательного include, это ошибка в конфигурации
+		return nil, diskName, err
 	}
+
+	name = diskName
 
 	data = bytes.TrimSpace(reComment.ReplaceAll(data, []byte{}))
 	data = bytes.TrimSpace(reMultiLine.ReplaceAll(data, []byte{' '}))
