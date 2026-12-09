@@ -72,6 +72,28 @@ func Embed(fs *embed.FS) {
 	embedFS = fs
 }
 
+// EmbedOpen -- открывает во встроенной ФС файл или каталог, которому соответствует путь на диске diskName (абсолютный).
+// Возвращает nil, если Embed не вызывали, путь относительный, вне рабочего каталога приложения или во встроенной ФС
+// его нет -- тогда вызывающий читает с диска (тот же порядок, что у include: сначала встроенное).
+// Для библиотек, читающих свои файлы сами (справка и т.п.)
+func EmbedOpen(diskName string) fs.File {
+	if embedFS == nil || !filepath.IsAbs(diskName) {
+		return nil
+	}
+
+	en := embedName(diskName, diskName)
+	if en == "" {
+		return nil
+	}
+
+	f, err := embedFS.Open(en)
+	if err != nil {
+		return nil
+	}
+
+	return f
+}
+
 // embedName -- имя файла во встроенной ФС или "", если искать там не нужно.
 // Имя без префикса -- как есть (так было с появления Embed); с префиксом (^, @, $) или абсолютное -- путь на диске
 // относительно embedRoot. Путь вне embedRoot во встроенной ФС не ищется
